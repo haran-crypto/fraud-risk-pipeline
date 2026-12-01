@@ -1,0 +1,54 @@
+name: Fraud pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1"      # every Monday 03:00 UTC (retrain check)
+  workflow_dispatch:          # adds a "Run workflow" button in the Actions tab
+    inputs:
+      rows:
+        description: "Number of synthetic transactions"
+        default: "50000"
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Generate data
+        run: python -m src.generate_data --rows ${{ github.event.inputs.rows || '50000' }}
+
+      - name: Train model
+        run: python -m src.train
+
+      - name: Evaluate and write report
+        run: python -m src.evaluate
+
+      - name: Run quality gates
+        run: pytest -v
+
+      - name: Publish report to the run summary
+        if: always()
+        run: cat reports/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fraud-pipeline-output
+          path: |
+            reports/
+            models/model.joblib
