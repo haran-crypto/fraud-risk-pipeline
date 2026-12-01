@@ -2,7 +2,7 @@
 import numpy as np
 
 STEP_UP_THRESHOLD = 0.03
-BLOCK_THRESHOLD = 0.30
+BLOCK_THRESHOLD = 0.99
 
 
 def apply_rules(df):
