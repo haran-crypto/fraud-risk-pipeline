@@ -1,0 +1,18 @@
+{
+  "dataset": "synthetic",
+  "roc_auc": 0.9315,
+  "pr_auc": 0.5195,
+  "test_rows": 12500,
+  "fraud_rows": 249,
+  "fraud_blocked_pct": 43.78,
+  "fraud_stepped_up_pct": 35.74,
+  "fraud_missed_pct": 20.48,
+  "legit_allowed_pct": 92.83,
+  "legit_stepped_up_pct": 6.6,
+  "false_decline_pct": 0.57,
+  "cost_per_10k_inr": 259564,
+  "thresholds": {
+    "step_up": 0.03,
+    "block": 0.3
+  }
+}

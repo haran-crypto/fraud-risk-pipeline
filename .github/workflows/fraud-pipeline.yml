@@ -5,12 +5,25 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "0 3 * * 1"      # every Monday 03:00 UTC (retrain check)
-  workflow_dispatch:          # adds a "Run workflow" button in the Actions tab
+    - cron: "0 3 * * 1"      # every Monday 03:00 UTC
+  workflow_dispatch:          # "Run workflow" button / gh workflow run
     inputs:
       rows:
         description: "Number of synthetic transactions"
         default: "50000"
+      dataset:
+        description: "Data source"
+        type: choice
+        options: [synthetic, real]
+        default: synthetic
+
+permissions:
+  contents: read
+  pull-requests: write        # lets the bot comment on PRs
+
+env:
+  DATASET: ${{ inputs.dataset || 'synthetic' }}
+  ROWS: ${{ inputs.rows || '50000' }}
 
 jobs:
   pipeline:
@@ -29,7 +42,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Generate data
-        run: python -m src.generate_data --rows ${{ github.event.inputs.rows || '50000' }}
+        run: python -m src.generate_data --source "$DATASET" --rows "$ROWS"
 
       - name: Train model
         run: python -m src.train
@@ -37,12 +50,39 @@ jobs:
       - name: Evaluate and write report
         run: python -m src.evaluate
 
+      - name: Compare with baseline
+        run: python -m src.compare
+
+      - name: Build demo site
+        run: python -m src.build_site
+
       - name: Run quality gates
         run: pytest -v
 
       - name: Publish report to the run summary
         if: always()
-        run: cat reports/report.md >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          cat reports/report.md >> "$GITHUB_STEP_SUMMARY"
+          if [ -f reports/pr_comment.md ]; then cat reports/pr_comment.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Comment on the pull request
+        if: >-
+          always() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          hashFiles('reports/pr_comment.md') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh pr comment ${{ github.event.pull_request.number }}
+          --repo ${{ github.repository }}
+          --body-file reports/pr_comment.md
+          --edit-last --create-if-none
+
+      - name: Package demo site for GitHub Pages
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site_build
 
       - name: Upload artifacts
         if: always()
@@ -52,3 +92,69 @@ jobs:
           path: |
             reports/
             models/model.joblib
+
+  sweep:
+    # Matrix: one parallel job per threshold pair, all reusing the model from "pipeline"
+    needs: pipeline
+    if: ${{ (inputs.dataset || 'synthetic') == 'synthetic' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tag: strict,       step_up: "0.02", block: "0.20" }
+          - { tag: balanced,     step_up: "0.03", block: "0.30" }
+          - { tag: lenient,      step_up: "0.05", block: "0.50" }
+          - { tag: very-lenient, step_up: "0.10", block: "0.70" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Download the trained model
+        uses: actions/download-artifact@v4
+        with:
+          name: fraud-pipeline-output
+          path: .
+      - name: Evaluate this threshold pair
+        run: >-
+          python -m src.sweep
+          --tag ${{ matrix.tag }}
+          --step-up ${{ matrix.step_up }}
+          --block ${{ matrix.block }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sweep-${{ matrix.tag }}
+          path: reports/sweep/${{ matrix.tag }}.json
+
+  sweep-summary:
+    needs: sweep
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sweep-*
+          merge-multiple: true
+          path: reports/sweep
+      - name: Build comparison table
+        run: python -m src.sweep_summary reports/sweep >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-pages:
+    needs: pipeline
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

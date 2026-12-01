@@ -56,11 +56,18 @@ def generate(n: int = 50_000, fraud_rate: float = 0.02, seed: int = 42) -> pd.Da
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
+    ap.add_argument("--source", choices=["synthetic", "real"], default="synthetic")
     ap.add_argument("--rows", type=int, default=50_000)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--out", default="data/transactions.csv")
     a = ap.parse_args()
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
-    df = generate(a.rows, seed=a.seed)
+    if a.source == "real":
+        from src.real_data import load
+        df = load()
+    else:
+        df = generate(a.rows, seed=a.seed)
     df.to_csv(a.out, index=False)
-    print(f"Wrote {len(df):,} rows, fraud rate {df.is_fraud.mean():.2%} -> {a.out}")
+    with open(os.path.join(os.path.dirname(a.out), "dataset.txt"), "w") as f:
+        f.write(a.source)
+    print(f"[{a.source}] wrote {len(df):,} rows, fraud rate {df.is_fraud.mean():.3%} -> {a.out}")
