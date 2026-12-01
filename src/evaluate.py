@@ -4,17 +4,23 @@ import json
 import os
 import joblib
 from sklearn.metrics import roc_auc_score, average_precision_score
+from src.costs import cost_per_10k
 from src.decide import decide, STEP_UP_THRESHOLD, BLOCK_THRESHOLD
 
 
-def main(model_path: str, out_dir: str):
+def compute_metrics(model_path, step_up=STEP_UP_THRESHOLD, block=BLOCK_THRESHOLD):
     bundle = joblib.load(model_path)
     model, X, y = bundle["model"], bundle["X_test"], bundle["y_test"].to_numpy()
     scores = model.predict_proba(X)[:, 1]
-    decisions = decide(X, scores)
+    decisions = decide(X, scores, step_up, block)
 
     fraud, legit = y == 1, y == 0
-    metrics = {
+    missed = int((decisions[fraud] == "allow").sum())
+    false_declines = int((decisions[legit] == "block").sum())
+    step_ups = int((decisions == "step_up").sum())
+
+    return {
+        "dataset": bundle.get("dataset", "synthetic"),
         "roc_auc": round(float(roc_auc_score(y, scores)), 4),
         "pr_auc": round(float(average_precision_score(y, scores)), 4),
         "test_rows": int(len(y)),
@@ -25,29 +31,34 @@ def main(model_path: str, out_dir: str):
         "legit_allowed_pct": round(float((decisions[legit] == "allow").mean() * 100), 2),
         "legit_stepped_up_pct": round(float((decisions[legit] == "step_up").mean() * 100), 2),
         "false_decline_pct": round(float((decisions[legit] == "block").mean() * 100), 2),
-        "thresholds": {"step_up": STEP_UP_THRESHOLD, "block": BLOCK_THRESHOLD},
+        "cost_per_10k_inr": cost_per_10k(len(y), missed, false_declines, step_ups),
+        "thresholds": {"step_up": step_up, "block": block},
     }
 
+
+def main(model_path: str, out_dir: str):
+    m = compute_metrics(model_path)
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "metrics.json"), "w") as f:
-        json.dump(metrics, f, indent=2)
+        json.dump(m, f, indent=2)
 
-    report = f"""# Fraud risk pipeline report
+    report = f"""# Fraud risk pipeline report ({m['dataset']} data)
 
 | Metric | Value |
 |---|---|
-| ROC-AUC | {metrics['roc_auc']} |
-| PR-AUC | {metrics['pr_auc']} |
-| Test rows | {metrics['test_rows']:,} ({metrics['fraud_rows']:,} fraud) |
+| ROC-AUC | {m['roc_auc']} |
+| PR-AUC | {m['pr_auc']} |
+| Test rows | {m['test_rows']:,} ({m['fraud_rows']:,} fraud) |
+| Est. cost per 10,000 transactions | INR {m['cost_per_10k_inr']:,} |
 
 ## Decision outcomes
 
 | | Allow | Step-up | Block |
 |---|---|---|---|
-| Fraud transactions | {metrics['fraud_missed_pct']}% (missed) | {metrics['fraud_stepped_up_pct']}% | {metrics['fraud_blocked_pct']}% |
-| Legit transactions | {metrics['legit_allowed_pct']}% | {metrics['legit_stepped_up_pct']}% | {metrics['false_decline_pct']}% (false decline) |
+| Fraud transactions | {m['fraud_missed_pct']}% (missed) | {m['fraud_stepped_up_pct']}% | {m['fraud_blocked_pct']}% |
+| Legit transactions | {m['legit_allowed_pct']}% | {m['legit_stepped_up_pct']}% | {m['false_decline_pct']}% (false decline) |
 
-Thresholds: step-up at {STEP_UP_THRESHOLD}, block at {BLOCK_THRESHOLD}.
+Thresholds: step-up at {m['thresholds']['step_up']}, block at {m['thresholds']['block']}.
 """
     with open(os.path.join(out_dir, "report.md"), "w") as f:
         f.write(report)

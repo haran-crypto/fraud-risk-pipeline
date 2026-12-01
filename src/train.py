@@ -6,13 +6,11 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.model_selection import train_test_split
 
-FEATURES = ["amount", "txn_last_1h", "txn_last_24h", "new_device",
-            "hour", "geo_mismatch", "account_age_days", "failed_attempts_1h"]
-
 
 def main(data: str, model_out: str, seed: int):
     df = pd.read_csv(data)
-    X, y = df[FEATURES], df["is_fraud"]
+    features = [c for c in df.columns if c != "is_fraud"]
+    X, y = df[features], df["is_fraud"]
     X_tr, X_te, y_tr, y_te = train_test_split(
         X, y, test_size=0.25, stratify=y, random_state=seed)
 
@@ -20,9 +18,13 @@ def main(data: str, model_out: str, seed: int):
         max_depth=4, learning_rate=0.1, max_iter=200, random_state=seed)
     model.fit(X_tr, y_tr)
 
+    ds_file = os.path.join(os.path.dirname(data), "dataset.txt")
+    dataset = open(ds_file).read().strip() if os.path.exists(ds_file) else "synthetic"
+
     os.makedirs(os.path.dirname(model_out), exist_ok=True)
-    joblib.dump({"model": model, "features": FEATURES, "X_test": X_te, "y_test": y_te}, model_out)
-    print(f"Trained on {len(X_tr):,} rows -> {model_out}")
+    joblib.dump({"model": model, "features": features, "dataset": dataset,
+                 "X_test": X_te, "y_test": y_te}, model_out)
+    print(f"Trained on {len(X_tr):,} rows ({dataset}) -> {model_out}")
 
 
 if __name__ == "__main__":
